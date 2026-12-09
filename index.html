@@ -58,10 +58,17 @@
   .hist span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hist button { width: auto; min-height: 36px; padding: 4px 12px; margin: 0; font-size: 13px; }
   a { color: var(--accent2); }
+  .netbar { position: sticky; top: 0; z-index: 5; margin: 0 -16px; padding: 6px 16px; font-size: 13px; text-align: center;
+            background: #3a2a12; color: #ffd08a; border-bottom: 1px solid #5a4220; }
+  .progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .progress > div { height: 100%; width: 0; background: var(--ok); transition: width .2s; }
+  .hist .del { color: var(--err); }
+  .badge { font-size: 11px; color: var(--ok); margin-left: 6px; }
 </style>
 </head>
 <body>
 <main>
+  <div class="netbar" id="netbar" hidden>オフラインです — 保存済みの声の試聴と、作った音声の再生・保存は使えます（新しい音声の生成はネット接続が必要）</div>
   <header>
     <h1>マイ<span>ボイス</span></h1>
     <p>文章を入力して、好きな声で読み上げます（ElevenLabs API 使用）</p>
@@ -74,6 +81,14 @@
       <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">キーの取得はこちら</a></p>
     <button id="saveKey">保存して声の一覧を読み込む</button>
     <div class="msg" id="keyMsg"></div>
+  </section>
+
+  <section>
+    <h2><i>⇣</i>オフライン用ダウンロード</h2>
+    <p class="note" style="margin-top:0">声の一覧と、すべての声の試聴音声をこの端末に保存します。保存後はネットがなくても試聴できます。作った音声は自動で端末に保存されます。</p>
+    <button class="ghost" id="dlAllBtn">すべての声をダウンロード</button>
+    <div class="progress" id="dlProg" hidden><div></div></div>
+    <div class="msg" id="dlMsg"></div>
   </section>
 
   <section>
@@ -115,8 +130,8 @@
   </section>
 
   <section>
-    <h2><i>3</i>今回作った音声</h2>
-    <div id="history"><p class="note" style="margin:0">まだありません（ページを閉じると消えます）。</p></div>
+    <h2><i>3</i>作った音声（端末に保存済み）</h2>
+    <div id="history"><p class="note" style="margin:0">まだありません。</p></div>
   </section>
 </main>
 
@@ -131,8 +146,48 @@
     set(k, v) { try { localStorage.setItem(k, v); } catch {} }
   };
   let voices = [];
-  let current = null;   // { blob, name }
-  const history = [];
+  let current = null;   // { id, blob, name, label }
+  let history = [];
+
+  // ---------- 端末内の保存（IndexedDB） ----------
+  const dbp = new Promise((resolve, reject) => {
+    const r = indexedDB.open('myvoice', 1);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      db.createObjectStore('kv');          // 声の一覧など
+      db.createObjectStore('previews');    // voice_id -> 試聴MP3 Blob
+      db.createObjectStore('history', { keyPath: 'id' }); // 生成した音声
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+  async function idb(storeName, mode, fn) {
+    const db = await dbp;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, mode);
+      const req = fn(tx.objectStore(storeName));
+      tx.oncomplete = () => resolve(req && req.result);
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+  const db = {
+    get: (s, k) => idb(s, 'readonly', o => o.get(k)),
+    put: (s, v, k) => idb(s, 'readwrite', o => k === undefined ? o.put(v) : o.put(v, k)),
+    del: (s, k) => idb(s, 'readwrite', o => o.delete(k)),
+    all: s => idb(s, 'readonly', o => o.getAll()),
+    keys: s => idb(s, 'readonly', o => o.getAllKeys())
+  };
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  // ---------- オンライン/オフライン表示 ----------
+  function updNet() {
+    const off = !navigator.onLine;
+    $('netbar').hidden = !off;
+    $('genBtn').disabled = off;
+    $('dlAllBtn').disabled = off;
+  }
+  addEventListener('online', () => { updNet(); if (key()) loadVoices().catch(() => {}); });
+  addEventListener('offline', updNet);
 
   const msg = (el, text, kind) => { el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); };
   const key = () => $('apiKey').value.trim();
@@ -163,9 +218,22 @@
       .filter(Boolean).join(' / ');
   }
 
+  let cachedIds = new Set();
   async function loadVoices() {
-    const res = await api('/v1/voices');
-    ({ voices = [] } = await res.json());
+    try {
+      const res = await api('/v1/voices');
+      ({ voices = [] } = await res.json());
+      db.put('kv', voices, 'voices').catch(() => {});
+    } catch (e) {
+      const saved = await db.get('kv', 'voices').catch(() => null);
+      if (!saved || !saved.length) throw e;
+      voices = saved;
+    }
+    cachedIds = new Set(await db.keys('previews').catch(() => []));
+    renderVoices();
+    return voices.length;
+  }
+  function renderVoices() {
     const sel = $('voiceSel');
     const last = store.get('mv_voice');
     sel.innerHTML = '';
@@ -174,13 +242,14 @@
       const list = voices.filter(test);
       if (!list.length) return;
       const g = document.createElement('optgroup'); g.label = label;
-      list.forEach(v => { const o = document.createElement('option'); o.value = v.voice_id; o.textContent = v.name; g.appendChild(o); });
+      list.forEach(v => { const o = document.createElement('option'); o.value = v.voice_id; o.textContent = v.name + (cachedIds.has(v.voice_id) ? '  ✓' : ''); g.appendChild(o); });
       sel.appendChild(g);
     });
     if (!voices.length) sel.innerHTML = '<option value="">声がありません</option>';
     if (last && voices.some(v => v.voice_id === last)) sel.value = last;
     showDesc();
-    return voices.length;
+    const n = voices.filter(v => v.preview_url).length, have = voices.filter(v => cachedIds.has(v.voice_id)).length;
+    msg($('dlMsg'), n ? '保存済み: ' + have + ' / ' + n + ' 声' : '', have && have === n ? 'ok' : '');
   }
   function selectedVoice() { return voices.find(v => v.voice_id === $('voiceSel').value); }
   function showDesc() { const v = selectedVoice(); $('voiceDesc').textContent = v ? describe(v) : ''; }
@@ -190,13 +259,46 @@
   const pp = $('previewPlayer');
   function stopPreview() { pp.pause(); $('previewBtn').textContent = '▶ 試聴'; }
   pp.onended = stopPreview;
-  $('previewBtn').onclick = () => {
+  $('previewBtn').onclick = async () => {
     const v = selectedVoice();
     if (!v || !v.preview_url) { $('voiceDesc').textContent = 'この声には試聴音声がありません。'; return; }
     if (!pp.paused) { stopPreview(); return; }
-    pp.src = v.preview_url;
+    const blob = await db.get('previews', v.voice_id).catch(() => null);
+    if (!blob && !navigator.onLine) { $('voiceDesc').textContent = 'この声の試聴音声はまだダウンロードされていません。'; return; }
+    if (pp.src.startsWith('blob:')) URL.revokeObjectURL(pp.src);
+    pp.src = blob ? URL.createObjectURL(blob) : v.preview_url;
     pp.play().then(() => { $('previewBtn').textContent = '■ 停止'; }).catch(() => {});
   };
+
+  async function downloadAll() {
+    const btn = $('dlAllBtn'), prog = $('dlProg'), bar = prog.firstElementChild;
+    btn.disabled = true;
+    try {
+      msg($('dlMsg'), '声の一覧を取得中…');
+      await loadVoices();
+      const targets = voices.filter(v => v.preview_url);
+      let done = 0, fail = 0;
+      prog.hidden = false; bar.style.width = '0';
+      for (const v of targets) {
+        if (!cachedIds.has(v.voice_id)) {
+          try {
+            const r = await fetch(v.preview_url);
+            if (!r.ok) throw new Error(r.status);
+            await db.put('previews', await r.blob(), v.voice_id);
+            cachedIds.add(v.voice_id);
+          } catch { fail++; }
+        }
+        done++;
+        bar.style.width = (done / targets.length * 100) + '%';
+        msg($('dlMsg'), 'ダウンロード中… ' + done + ' / ' + targets.length);
+      }
+      renderVoices();
+      msg($('dlMsg'), fail ? (targets.length - fail) + ' 声を保存しました（' + fail + ' 声は失敗。もう一度押すと再試行します）'
+                           : 'すべての声（' + targets.length + ' 声）を保存しました。オフラインでも試聴できます。', fail ? 'err' : 'ok');
+    } catch (e) { msg($('dlMsg'), e.message, 'err'); }
+    btn.disabled = !navigator.onLine;
+  }
+  $('dlAllBtn').onclick = downloadAll;
 
   $('saveKey').onclick = async () => {
     store.set('mv_key', key());
@@ -244,8 +346,9 @@
       });
       const blob = await res.blob();
       const v = selectedVoice();
-      current = { blob, name: 'voice_' + stamp() + '.mp3', label: (v ? v.name.split(' - ')[0] : '') + '：' + text.slice(0, 30) };
+      current = { id: Date.now(), blob, name: 'voice_' + stamp() + '.mp3', label: (v ? v.name.split(' - ')[0] : '') + '：' + text.slice(0, 30), text };
       history.unshift(current);
+      db.put('history', current).catch(() => {});
       renderHistory();
       const p = $('outPlayer');
       p.src = URL.createObjectURL(blob); p.hidden = false;
@@ -254,7 +357,7 @@
       msg($('genMsg'), '生成しました。', 'ok');
       p.play().catch(() => {});
     } catch (e) { msg($('genMsg'), '生成できませんでした: ' + e.message, 'err'); }
-    btn.disabled = false;
+    btn.disabled = !navigator.onLine;
   };
 
   function download(item) {
@@ -275,13 +378,25 @@
       play.onclick = () => { const p = $('outPlayer'); p.src = URL.createObjectURL(item.blob); p.hidden = false; current = item; $('outActions').hidden = false; p.play().catch(() => {}); };
       const dl = document.createElement('button'); dl.className = 'ghost'; dl.textContent = '保存';
       dl.onclick = () => download(item);
-      row.append(t, play, dl); box.appendChild(row);
+      const del = document.createElement('button'); del.className = 'ghost del'; del.textContent = '削除';
+      del.onclick = async () => {
+        if (!confirm('この音声を削除しますか？')) return;
+        await db.del('history', item.id).catch(() => {});
+        history = history.filter(h => h !== item);
+        renderHistory();
+      };
+      row.append(t, play, dl, del); box.appendChild(row);
     });
+    if (!history.length) box.innerHTML = '<p class="note" style="margin:0">まだありません。</p>';
   }
 
   // ---------- init ----------
+  updNet();
+  db.all('history').then(list => { history = list.sort((a, b) => b.id - a.id); renderHistory(); }).catch(() => {});
   $('apiKey').value = store.get('mv_key');
-  if (key()) loadVoices().then(n => msg($('keyMsg'), '使える声: ' + n + ' 種類', 'ok')).catch(e => msg($('keyMsg'), e.message, 'err'));
+  if (key()) loadVoices().then(n => msg($('keyMsg'), '使える声: ' + n + ' 種類' + (navigator.onLine ? '' : '（保存済みの一覧）'), 'ok')).catch(e => msg($('keyMsg'), e.message, 'err'));
+  // Web版：アプリ本体もオフラインで開けるようにする
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 </script>
 </body>

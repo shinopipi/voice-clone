@@ -41,6 +41,17 @@ function createWindow() {
     }
   });
 
+  // 試聴音声（ElevenLabs の配信サーバー）をアプリ内に保存できるよう、取得を許可する
+  win.webContents.session.webRequest.onHeadersReceived(
+    { urls: ['https://storage.googleapis.com/*', 'https://*.elevenlabs.io/*'] },
+    (details, cb) => {
+      const h = details.responseHeaders || {};
+      const has = Object.keys(h).some(k => k.toLowerCase() === 'access-control-allow-origin');
+      if (!has) h['Access-Control-Allow-Origin'] = ['*'];
+      cb({ responseHeaders: h });
+    }
+  );
+
   // MP3保存時は「名前を付けて保存」ダイアログを出す
   win.webContents.session.on('will-download', (_e, item) => {
     item.setSaveDialogOptions({
