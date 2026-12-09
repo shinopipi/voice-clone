@@ -1,0 +1,60 @@
+{
+  "name": "myvoice",
+  "productName": "マイボイス",
+  "version": "1.0.0",
+  "description": "ElevenLabs の声で文章を読み上げて MP3 にするアプリ",
+  "main": "main.js",
+  "author": "shinopipi",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.github.shinopipi.myvoice",
+    "productName": "マイボイス",
+    "artifactName": "MyVoice-Setup-${version}.${ext}",
+    "files": [
+      "main.js",
+      "index.html",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "executableName": "MyVoice"
+    },
+    "portable": {
+      "artifactName": "MyVoice-Portable-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "マイボイス"
+    }
+  }
+}

@@ -15,3 +15,21 @@ https://shinopipi.github.io/voice-clone/
 
 - API キーは端末のブラウザ内（localStorage）にだけ保存されます。このリポジトリには絶対に書き込まないでください。
 - 無料プランは非商用利用のみで、ElevenLabs のクレジット表記が必要です。
+
+## Windows アプリ版（Electron）
+
+同じ画面を Windows のデスクトップアプリとして使えます。
+
+- **ダウンロード**: [Releases](https://github.com/shinopipi/voice-clone/releases) から
+  - `MyVoice-Setup-x.x.x.exe` … インストーラー（デスクトップにショートカット作成）
+  - `MyVoice-Portable-x.x.x.exe` … インストール不要、ダブルクリックで起動
+- 初回は「Windows によって PC が保護されました」と出ることがあります → 「詳細情報」→「実行」
+- API キーはアプリ内（PC のユーザーフォルダ）に保存され、Web 版とは別管理です
+
+### ビルド方法
+
+- タグを push すると GitHub Actions が自動で exe を作り、Releases に載せます
+  ```
+  git tag v1.0.0 && git push origin v1.0.0
+  ```
+- 手元で試す場合: `npm install` → `npm start`
