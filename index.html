@@ -93,6 +93,26 @@
 
   <section>
     <h2><i>2</i>音声を生成する</h2>
+    <div id="engineRow" hidden>
+      <label for="engineSel">読み上げエンジン</label>
+      <select id="engineSel">
+        <option value="eleven">ElevenLabs（ネット必要・高音質）</option>
+        <option value="voicevox">VOICEVOX（オフライン・無料）</option>
+        <option value="sapi">Windows 標準の声（オフライン）</option>
+      </select>
+      <div class="desc" id="engineDesc"></div>
+    </div>
+
+    <div id="localPanel" hidden>
+      <label for="localVoiceSel">声</label>
+      <div class="pick">
+        <select id="localVoiceSel"><option value="">読み込み中…</option></select>
+        <button class="ghost" id="localPreviewBtn" title="試聴">▶ 試聴</button>
+      </div>
+      <div class="msg" id="localMsg"></div>
+    </div>
+
+    <div id="elevenPanel">
     <label for="voiceSel">声</label>
     <div class="pick">
       <select id="voiceSel"><option value="">（APIキーを保存すると表示されます）</option></select>
@@ -106,10 +126,16 @@
       <option value="eleven_v3">Eleven v3（表現力が高い）</option>
       <option value="eleven_flash_v2_5">Flash v2.5（速い・安い）</option>
     </select>
+    </div>
 
     <label for="text">読み上げる文章</label>
     <textarea id="text" placeholder="ここに文章を入力"></textarea>
     <div class="count"><span id="charCount">0</span> 文字</div>
+
+    <div id="localSettings" hidden>
+      <label>話す速さ</label>
+      <div class="range"><input type="range" id="lspeed" min="0.5" max="2" step="0.05" value="1"><output id="lspeedOut">1.00</output></div>
+    </div>
 
     <div id="settings">
       <label>安定性（低いほど感情豊か）</label>
@@ -137,6 +163,7 @@
 
 <audio id="previewPlayer" hidden></audio>
 
+<script src="vendor/lame.min.js"></script>
 <script>
 (() => {
   const API = 'https://api.elevenlabs.io';
@@ -183,9 +210,13 @@
   function updNet() {
     const off = !navigator.onLine;
     $('netbar').hidden = !off;
-    $('genBtn').disabled = off;
+    $('genBtn').disabled = off && engine() === 'eleven';
     $('dlAllBtn').disabled = off;
+    $('netbar').textContent = window.desktop
+      ? 'オフラインです — 「VOICEVOX」か「Windows 標準の声」を選べば、ネットなしで新しい音声を作れます'
+      : 'オフラインです — 保存済みの声の試聴と、作った音声の再生・保存は使えます（新しい音声の生成はネット接続が必要）';
   }
+  const engine = () => (window.desktop ? $('engineSel').value : 'eleven');
   addEventListener('online', () => { updNet(); if (key()) loadVoices().catch(() => {}); });
   addEventListener('offline', updNet);
 
@@ -316,16 +347,130 @@
   updCount();
   const savedModel = store.get('mv_model');
   if (savedModel) $('modelSel').value = savedModel;
-  const updModel = () => { $('settings').hidden = $('modelSel').value === 'eleven_v3'; store.set('mv_model', $('modelSel').value); };
+  const updModel = () => { $('settings').hidden = $('modelSel').value === 'eleven_v3' || (window.desktop && $('engineSel').value !== 'eleven'); store.set('mv_model', $('modelSel').value); };
   $('modelSel').onchange = updModel; updModel();
 
   function stamp() {
     const d = new Date(), z = n => String(n).padStart(2, '0');
     return d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '_' + z(d.getHours()) + z(d.getMinutes()) + z(d.getSeconds());
   }
-  const toFile = item => new File([item.blob], item.name, { type: 'audio/mpeg' });
+  const toFile = item => new File([item.blob], item.name, { type: item.blob.type || 'audio/mpeg' });
+
+  // ---------- オフライン読み上げ（デスクトップ版のみ） ----------
+  const ENGINE_DESC = {
+    eleven: '高音質。生成にはネット接続と ElevenLabs のクレジットが必要です。',
+    voicevox: 'PC の中で読み上げます（ネット不要）。VOICEVOX をインストールしておくと自動で起動します。公開する場合は「VOICEVOX:キャラ名」の表記が必要です。',
+    sapi: 'Windows に入っている声で読み上げます（ネット不要・インストール不要）。'
+  };
+  const localVoices = { voicevox: null, sapi: null };
+
+  async function loadLocalVoices(eng) {
+    const sel = $('localVoiceSel');
+    sel.innerHTML = '<option value="">読み込み中…</option>';
+    msg($('localMsg'), eng === 'voicevox' ? 'VOICEVOX を準備中…（初回は少し時間がかかります）' : '声を読み込み中…');
+    try {
+      if (!localVoices[eng]) localVoices[eng] = eng === 'voicevox' ? await window.desktop.vvSpeakers() : await window.desktop.sapiVoices();
+      sel.innerHTML = '';
+      if (eng === 'voicevox') {
+        localVoices.voicevox.forEach(sp => {
+          const g = document.createElement('optgroup'); g.label = sp.name;
+          sp.styles.forEach(st => { const o = document.createElement('option'); o.value = st.id; o.textContent = sp.name + '（' + st.name + '）'; g.appendChild(o); });
+          sel.appendChild(g);
+        });
+      } else {
+        const list = [...localVoices.sapi].sort((a, b) => (b.culture === 'ja-JP') - (a.culture === 'ja-JP'));
+        list.forEach(v => { const o = document.createElement('option'); o.value = v.name; o.textContent = v.name.replace(/^Microsoft /, '').replace(/ Desktop$/, '') + '（' + v.culture + '）'; sel.appendChild(o); });
+      }
+      if (!sel.options.length) throw new Error('使える声がありません。');
+      const last = store.get('mv_lvoice_' + eng);
+      if (last && [...sel.options].some(o => o.value === last)) sel.value = last;
+      msg($('localMsg'), '使える声: ' + sel.options.length + ' 種類（オフライン可）', 'ok');
+    } catch (e) {
+      localVoices[eng] = null;
+      sel.innerHTML = '<option value="">（読み込めませんでした）</option>';
+      msg($('localMsg'), e.message, 'err');
+    }
+  }
+
+  async function synthLocal(eng, text, voice, speed) {
+    const bytes = eng === 'voicevox' ? await window.desktop.vvSynth(text, Number(voice), speed) : await window.desktop.sapiSynth(text, voice, speed);
+    return wavToMp3(bytes);
+  }
+
+  // WAV → MP3（オフラインで変換）
+  function wavToMp3(bytes) {
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const dv = new DataView(buf);
+    let p = 12, channels = 1, rate = 24000, bits = 16, dataOff = 0, dataLen = 0;
+    while (p + 8 <= dv.byteLength) {
+      const id = String.fromCharCode(dv.getUint8(p), dv.getUint8(p + 1), dv.getUint8(p + 2), dv.getUint8(p + 3));
+      const len = dv.getUint32(p + 4, true);
+      if (id === 'fmt ') { channels = dv.getUint16(p + 10, true); rate = dv.getUint32(p + 12, true); bits = dv.getUint16(p + 22, true); }
+      if (id === 'data') { dataOff = p + 8; dataLen = Math.min(len, dv.byteLength - dataOff); break; }
+      p += 8 + len + (len & 1);
+    }
+    if (!dataOff || bits !== 16 || typeof lamejs === 'undefined') return new Blob([bytes], { type: 'audio/wav' });
+    const n = Math.floor(dataLen / 2 / channels);
+    const L = new Int16Array(n), R = channels > 1 ? new Int16Array(n) : null;
+    for (let i = 0; i < n; i++) {
+      L[i] = dv.getInt16(dataOff + i * 2 * channels, true);
+      if (R) R[i] = dv.getInt16(dataOff + i * 2 * channels + 2, true);
+    }
+    const enc = new lamejs.Mp3Encoder(Math.min(channels, 2), rate, 128), out = [];
+    for (let i = 0; i < n; i += 1152) {
+      const m = R ? enc.encodeBuffer(L.subarray(i, i + 1152), R.subarray(i, i + 1152)) : enc.encodeBuffer(L.subarray(i, i + 1152));
+      if (m.length) out.push(new Uint8Array(m));
+    }
+    const end = enc.flush(); if (end.length) out.push(new Uint8Array(end));
+    return new Blob(out, { type: 'audio/mpeg' });
+  }
+
+  function updEngine() {
+    const eng = engine();
+    store.set('mv_engine', eng);
+    $('elevenPanel').hidden = eng !== 'eleven';
+    $('settings').hidden = eng !== 'eleven' || $('modelSel').value === 'eleven_v3';
+    $('localPanel').hidden = $('localSettings').hidden = eng === 'eleven';
+    $('engineDesc').textContent = ENGINE_DESC[eng];
+    stopPreview(); stopLocalPreview();
+    if (eng !== 'eleven') loadLocalVoices(eng);
+    updNet();
+  }
+
+  const lp = $('previewPlayer');
+  let localPreviewing = false;
+  function stopLocalPreview() { if (localPreviewing) { lp.pause(); localPreviewing = false; } $('localPreviewBtn').textContent = '▶ 試聴'; }
+  $('localPreviewBtn').onclick = async () => {
+    if (localPreviewing) return stopLocalPreview();
+    const voice = $('localVoiceSel').value; if (!voice) return;
+    const btn = $('localPreviewBtn'); btn.disabled = true; btn.textContent = '…';
+    try {
+      const blob = await synthLocal(engine(), 'こんにちは。この声で読み上げます。', voice, Number($('lspeed').value));
+      stopPreview();
+      lp.src = URL.createObjectURL(blob); localPreviewing = true; btn.textContent = '■ 停止';
+      lp.onended = stopLocalPreview;
+      await lp.play();
+    } catch (e) { msg($('localMsg'), e.message, 'err'); stopLocalPreview(); }
+    btn.disabled = false;
+  };
+  $('localVoiceSel').onchange = () => { store.set('mv_lvoice_' + engine(), $('localVoiceSel').value); stopLocalPreview(); };
+  bindRange('lspeed', 'lspeedOut');
+  $('lspeed').value = store.get('mv_lspeed') || 1; $('lspeedOut').textContent = Number($('lspeed').value).toFixed(2);
+  $('lspeed').onchange = () => store.set('mv_lspeed', $('lspeed').value);
+
+  if (window.desktop) {
+    $('engineRow').hidden = false;
+    const savedEng = store.get('mv_engine');
+    if (savedEng) $('engineSel').value = savedEng;
+    else if (!navigator.onLine) $('engineSel').value = 'voicevox';
+    if (window.desktop.platform !== 'win32') $('engineSel').querySelector('[value=sapi]').disabled = true;
+    $('engineSel').onchange = updEngine;
+    updEngine();
+  }
 
   $('genBtn').onclick = async () => {
+    const eng = engine();
+    if (eng !== 'eleven') return generateLocal(eng);
     const btn = $('genBtn');
     const voice = $('voiceSel').value, text = $('text').value.trim(), model = $('modelSel').value;
     if (!voice) return msg($('genMsg'), '声を選んでください。', 'err');
@@ -346,19 +491,40 @@
       });
       const blob = await res.blob();
       const v = selectedVoice();
-      current = { id: Date.now(), blob, name: 'voice_' + stamp() + '.mp3', label: (v ? v.name.split(' - ')[0] : '') + '：' + text.slice(0, 30), text };
-      history.unshift(current);
-      db.put('history', current).catch(() => {});
-      renderHistory();
-      const p = $('outPlayer');
-      p.src = URL.createObjectURL(blob); p.hidden = false;
-      $('outActions').hidden = false;
-      $('shareBtn').hidden = !(navigator.canShare && navigator.canShare({ files: [toFile(current)] }));
-      msg($('genMsg'), '生成しました。', 'ok');
-      p.play().catch(() => {});
+      finishGenerated(blob, (v ? v.name.split(' - ')[0] : ''), text);
     } catch (e) { msg($('genMsg'), '生成できませんでした: ' + e.message, 'err'); }
     btn.disabled = !navigator.onLine;
   };
+
+  async function generateLocal(eng) {
+    const btn = $('genBtn');
+    const voice = $('localVoiceSel').value, text = $('text').value.trim();
+    if (!voice) return msg($('genMsg'), '声を選んでください。', 'err');
+    if (!text) return msg($('genMsg'), '文章を入力してください。', 'err');
+    stopPreview(); stopLocalPreview();
+    btn.disabled = true; msg($('genMsg'), '生成中…（オフライン）');
+    try {
+      const blob = await synthLocal(eng, text, voice, Number($('lspeed').value));
+      const opt = $('localVoiceSel').selectedOptions[0];
+      const name = (eng === 'voicevox' ? 'VOICEVOX:' : '') + (opt ? opt.textContent.replace(/（[^）]*）$/, '') : '');
+      finishGenerated(blob, name, text);
+    } catch (e) { msg($('genMsg'), '生成できませんでした: ' + e.message, 'err'); }
+    btn.disabled = false;
+  }
+
+  function finishGenerated(blob, voiceName, text) {
+    const ext = blob.type === 'audio/wav' ? 'wav' : 'mp3';
+    current = { id: Date.now(), blob, name: 'voice_' + stamp() + '.' + ext, label: voiceName + '：' + text.slice(0, 30), text };
+    history.unshift(current);
+    db.put('history', current).catch(() => {});
+    renderHistory();
+    const p = $('outPlayer');
+    p.src = URL.createObjectURL(blob); p.hidden = false;
+    $('outActions').hidden = false;
+    $('shareBtn').hidden = !(navigator.canShare && navigator.canShare({ files: [toFile(current)] }));
+    msg($('genMsg'), '生成しました。', 'ok');
+    p.play().catch(() => {});
+  }
 
   function download(item) {
     const a = document.createElement('a');

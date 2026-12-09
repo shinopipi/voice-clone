@@ -1,7 +1,7 @@
 // Web版をオフラインでも開けるようにする（アプリ本体だけをキャッシュ）
-const CACHE = 'myvoice-v2';
+const CACHE = 'myvoice-v3';
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', './index.html'])));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', './index.html', './vendor/lame.min.js'])));
   self.skipWaiting();
 });
 self.addEventListener('activate', e => {
